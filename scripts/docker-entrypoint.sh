@@ -260,7 +260,56 @@ if [[ ! -z "$GIT_URL" ]]; then
     echo "ensure staging dir is empty"
     rm -rf /usercontent/* /usercontent/.[!.]*
     echo "cloning https://${GIT_HOST_PUBLIC}${GIT_PATH}"
-    run_cancellable git_scrub_stderr git "${GIT_AUTH_ARGS[@]}" clone "https://${GIT_HOST_PUBLIC}${GIT_PATH}" /usercontent/
+    # BEGIN clone-retry
+    # Retry a failed fresh clone with bounded backoff (a transient 5xx or
+    # network error at pod start must not leave the app on the failed page
+    # forever). Auth and not-found failures are permanent: one attempt only.
+    # Returns 0 on success, 1 when the clone failed for good.
+    clone_with_retry() {
+      local waits=(5 10 20 40 60 60) # seconds between attempts (~3 min total)
+      local max_attempts=$(( ${#waits[@]} + 1 ))
+      local attempt=1 rc errfile reason
+      errfile=$(mktemp)
+      while :; do
+        if [ "$attempt" -gt 1 ]; then
+          # A partial clone would make the next attempt fail with "destination path exists"
+          rm -rf /usercontent/* /usercontent/.[!.]*
+        fi
+        : > "$errfile"
+        run_cancellable git_scrub_stderr git "${GIT_AUTH_ARGS[@]}" clone "https://${GIT_HOST_PUBLIC}${GIT_PATH}" /usercontent/ 2>"$errfile"
+        rc=$?
+        if [ $rc -eq 0 ]; then
+          cat "$errfile" >&2
+          rm -f "$errfile"
+          return 0
+        fi
+        # The stderr scrubber is a process substitution: give it a moment to flush
+        run_cancellable sleep 1
+        cat "$errfile" >&2
+        reason=$(tr '\n' ' ' < "$errfile" | cut -c1-200)
+        if grep -qi "expired\|unauthorized\|401\|403\|404\|not found\|could not read Username\|Authentication failed" "$errfile"; then
+          echo "ERROR: clone failed with a permanent error (exit code $rc), not retrying"
+          rm -f "$errfile"
+          return 1
+        fi
+        if [ "$attempt" -ge "$max_attempts" ]; then
+          echo "ERROR: clone failed after $attempt attempt(s) (exit code $rc)"
+          rm -f "$errfile"
+          return 1
+        fi
+        echo "WARNING: clone failed (attempt $attempt/$max_attempts, exit code $rc: $reason) — retrying in ${waits[$((attempt - 1))]}s"
+        run_cancellable sleep "${waits[$((attempt - 1))]}"
+        attempt=$((attempt + 1))
+      done
+    }
+    # END clone-retry
+    if ! clone_with_retry; then
+      echo "Not starting the application: the source could not be cloned."
+      kill $LOADING_PID 2>/dev/null
+      wait $LOADING_PID 2>/dev/null
+      trap - EXIT
+      exec node /runner/loading-server.js error-page.html failed
+    fi
     if [ -n "${GIT_COMMIT_SHA:-}" ]; then
       echo "checking out exact commit: $GIT_COMMIT_SHA"
       run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin "$GIT_COMMIT_SHA" 2>/dev/null || true
