@@ -54,13 +54,9 @@ RUN /opt/nodejs/18/bin/corepack enable --install-directory /opt/nodejs/18/bin \
  && /opt/nodejs/20/bin/corepack enable --install-directory /opt/nodejs/20/bin \
  && /opt/nodejs/22/bin/corepack enable --install-directory /opt/nodejs/22/bin
 
-# Version of @osaas/cli that is installed into the image below and run by
-# docker-entrypoint.sh. This is the single place the version is pinned; bump it
-# here. Installing at build time keeps the config load off the npm registry,
-# which a container start would otherwise hit with a cold cache every time.
+# Version of @osaas/cli that docker-entrypoint.sh runs via npx. This is the
+# single place the version is pinned; bump it here.
 ENV OSAAS_CLI_VERSION=4.35.0
-RUN npm install --global --omit=dev --no-audit --no-fund "@osaas/cli@${OSAAS_CLI_VERSION}" \
- && test -x /usr/local/bin/osc
 ENV NODE_ENV=production
 WORKDIR /runner
 COPY ./scripts ./
