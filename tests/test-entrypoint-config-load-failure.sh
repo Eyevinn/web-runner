@@ -60,11 +60,37 @@ case "$STUB_MODE" in
   sigterm) echo "x" >&2; kill -TERM $$ ;;
   npmsigterm) echo "npm error signal SIGTERM" >&2; exit 1 ;;
   expired) echo "Authorization token expired" >&2; exit 1 ;;
+  unauthorized) echo "Unauthorized" >&2; exit 1 ;;
+  http401) echo "HTTP 401" >&2; exit 1 ;;
+  notfound) echo "Config store not found" >&2; exit 1 ;;
+  http404) echo "HTTP 404" >&2; exit 1 ;;
+  http503) echo "HTTP 503 Service Unavailable" >&2; exit 1 ;;
+  # slow transient failure: each attempt takes 60 s of fake time
+  slow) echo $(( $(cat "$STUB_DIR/clock") + 60 )) > "$STUB_DIR/clock"; echo "HTTP 503" >&2; exit 1 ;;
+  # 5xx on the first three attempts, then recovers
+  flaky)
+    n=$(wc -l < "$STUB_DIR/cli_calls" | tr -d ' ')
+    if [ "$n" -le 3 ]; then echo "HTTP 503" >&2; exit 1; fi
+    echo "export FOO='bar'"; echo "export BAZ='1'" ;;
+  # leaks a secret on stdout on every failed attempt
+  leakflaky) echo "export SECRET='s3cr3t-value'"; echo "HTTP 503" >&2; exit 1 ;;
 esac
 STUB
+# Fake clock shared by the `date` and `sleep` stubs: sleep advances it.
 cat > "$TMP/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
+echo "$1" >> "$STUB_DIR/sleeps"
+echo $(( $(cat "$STUB_DIR/clock") + $1 )) > "$STUB_DIR/clock"
+if [ "$SIGTERM_IN_WAIT" = "1" ]; then
+  kill -TERM "$PPID"
+  exec /bin/sleep 5
+fi
 exit 0
+STUB
+cat > "$TMP/bin/date" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = "+%s" ]; then cat "$STUB_DIR/clock"; exit 0; fi
+exec /bin/date "$@"
 STUB
 cat > "$TMP/bin/node" <<'STUB'
 #!/usr/bin/env bash
@@ -74,9 +100,15 @@ chmod +x "$TMP"/bin/*
 
 # run_block <mode> [token] [config_svc]; sets OUT, CLI_CALLS, NODE_ARGS
 run_block() {
-  rm -f "$TMP/cli_calls" "$TMP/node_args"
-  OUT=$(STUB_MODE="$1" STUB_DIR="$TMP" PATH="$TMP/bin:$PATH" OSAAS_CLI_VERSION=0.0.0 OSC_ACCESS_TOKEN="${2-tok}" CONFIG_SVC="${3-mystore}" \
-    bash -c 'LOADING_PID=999999; . "'"$TMP"'/block.sh"; echo "CONTINUED FOO=$FOO"' 2>&1)
+  rm -f "$TMP/cli_calls" "$TMP/node_args" "$TMP/sleeps"
+  echo 1000000 > "$TMP/clock"
+  OUT=$(STUB_MODE="$1" STUB_DIR="$TMP" PATH="$TMP/bin:$PATH" OSAAS_CLI_VERSION=0.0.0 OSC_ACCESS_TOKEN="${2-tok}" CONFIG_SVC="${3-mystore}" SIGTERM_IN_WAIT="$SIGTERM_IN_WAIT" \
+    bash -c 'trap on_term TERM INT; LOADING_PID=999999; . "'"$TMP"'/block.sh"; echo "CONTINUED FOO=$FOO"' 2>&1; echo "RC=$?")
+  RC=${OUT##*RC=}
+  OUT=${OUT%RC=*}
+  SLEEPS=""
+  [ -f "$TMP/sleeps" ] && SLEEPS=$(tr '\n' ' ' < "$TMP/sleeps" | sed 's/ $//')
+  ELAPSED=$(( $(cat "$TMP/clock") - 1000000 ))
   CLI_CALLS=0
   [ -f "$TMP/cli_calls" ] && CLI_CALLS=$(wc -l < "$TMP/cli_calls" | tr -d ' ')
   NODE_ARGS=$(cat "$TMP/node_args" 2>/dev/null)
@@ -89,7 +121,8 @@ FAILED_ARGS="/runner/loading-server.js error-page.html failed"
 for mode in timeout sigterm npmsigterm fail garbled; do
   run_block "$mode"
   [ "$NODE_ARGS" = "$FAILED_ARGS" ] && pass "$mode -> failed state" || fail "$mode -> failed state (args='$NODE_ARGS')"
-  [ "$CLI_CALLS" = "3" ] && pass "$mode -> 3 attempts" || fail "$mode -> expected 3 attempts, got $CLI_CALLS"
+  [ "$CLI_CALLS" = "7" ] && pass "$mode -> 7 attempts" || fail "$mode -> expected 7 attempts, got $CLI_CALLS"
+  [ "$SLEEPS" = "5 10 20 40 60 60" ] && pass "$mode -> waits 5/10/20/40/60/60" || fail "$mode -> waits were '$SLEEPS'"
   echo "$OUT" | grep -q "\[CONFIG\] ERROR: Failed to load config" && pass "$mode -> ERROR line logged" || fail "$mode -> ERROR line missing"
 done
 
@@ -97,6 +130,49 @@ run_block expired
 [ "$NODE_ARGS" = "$FAILED_ARGS" ] && pass "expired -> failed state" || fail "expired -> failed state"
 [ "$CLI_CALLS" = "1" ] && pass "expired -> no retry" || fail "expired -> expected 1 attempt, got $CLI_CALLS"
 echo "$OUT" | grep -q "refresh-app-config" && pass "expired -> refresh-app-config hint kept" || fail "expired -> hint missing"
+
+# Each permanent signature: one attempt, no wait, failed state at once
+for mode in expired unauthorized http401 notfound http404; do
+  run_block "$mode"
+  if [ "$CLI_CALLS" = "1" ] && [ -z "$SLEEPS" ] && [ "$NODE_ARGS" = "$FAILED_ARGS" ]; then
+    pass "$mode -> one attempt, no wait, failed state"
+  else
+    fail "$mode -> calls=$CLI_CALLS sleeps='$SLEEPS' args='$NODE_ARGS'"
+  fi
+done
+
+# Transient 5xx that recovers inside the window: the app starts, no failed exec
+run_block flaky
+if echo "$OUT" | grep -q "CONTINUED FOO=bar" && [ -z "$NODE_ARGS" ] && [ "$CLI_CALLS" = "4" ] && [ "$SLEEPS" = "5 10 20" ] \
+  && echo "$OUT" | grep -q "\[CONFIG\] Loaded 2 environment variable(s)"; then
+  pass "5xx then success on attempt 4 -> loaded, no failed exec"
+else
+  fail "flaky recovery (calls=$CLI_CALLS sleeps='$SLEEPS' args='$NODE_ARGS' out='$OUT')"
+fi
+echo "$OUT" | grep -q "(attempt 1/7: exit code 1) — retrying in 5s" && pass "warning shows attempt n/7 and wait" || fail "warning format"
+
+# Slow attempts: the 240 s cap stops the loop before attempt 7
+run_block slow
+if [ "$NODE_ARGS" = "$FAILED_ARGS" ] && [ "$CLI_CALLS" = "4" ] && [ "$SLEEPS" = "5 10 20" ]; then
+  pass "slow attempts -> cap stops the loop (4 attempts, failed state)"
+else
+  fail "slow cap (calls=$CLI_CALLS sleeps='$SLEEPS' args='$NODE_ARGS')"
+fi
+# Waits plus the attempts stay below 300 s after the first attempt started
+[ "$ELAPSED" -lt 300 ] && pass "slow attempts -> failed signal below 300 s ($ELAPSED s)" || fail "slow attempts took $ELAPSED s"
+
+# SIGTERM during a wait exits at once
+SIGTERM_IN_WAIT=1 run_block http503
+if [ "$RC" = "143" ] && [ "$CLI_CALLS" = "1" ] && [ -z "$NODE_ARGS" ] && echo "$OUT" | grep -q "Received shutdown signal during startup"; then
+  pass "SIGTERM during a wait -> exits 143 at once"
+else
+  fail "SIGTERM in wait (rc=$RC calls=$CLI_CALLS args='$NODE_ARGS')"
+fi
+
+# No secret in the log across all attempts
+run_block leakflaky
+echo "$OUT" | grep -q "s3cr3t-value" && fail "leakflaky -> secret leaked across attempts" || pass "leakflaky -> no secret in log across 7 attempts"
+[ "$CLI_CALLS" = "7" ] && pass "leakflaky -> 7 attempts" || fail "leakflaky -> $CLI_CALLS attempts"
 
 # Secret redaction: stdout (decrypted export lines) must never reach the logs
 for mode in leakfail leaktimeout leakgarbled; do
