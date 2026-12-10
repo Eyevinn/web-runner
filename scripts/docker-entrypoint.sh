@@ -419,8 +419,14 @@ if [[ ! -z "$OSC_ACCESS_TOKEN" ]] && [[ ! -z "$CONFIG_SVC" ]]; then
   config_err_file=$(mktemp)
   config_failed=0
   config_fail_reason=""
+  # Bounded retry (Eyevinn/web-runner#85, decision A4): at most 7 attempts,
+  # waits 5 10 20 40 60 (the last repeats), 240 s wall-clock cap from the first
+  # attempt. Wall clock comes from `date +%s`, not $SECONDS.
+  config_waits=(5 10 20 40 60 60)
+  config_max_attempts=7
+  config_window_secs=240
   config_attempt=1
-  config_max_attempts=3
+  config_start=$(date +%s)
   while true; do
     config_failed=0
     config_out_file=$(mktemp)
@@ -457,9 +463,14 @@ if [[ ! -z "$OSC_ACCESS_TOKEN" ]] && [[ ! -z "$CONFIG_SVC" ]]; then
     if [ $config_attempt -ge $config_max_attempts ]; then
       break
     fi
-    echo "[CONFIG] WARNING: Failed to load config (attempt $config_attempt/$config_max_attempts: $config_fail_reason) — retrying in 3s"
+    config_wait=${config_waits[$((config_attempt - 1))]}
+    config_elapsed=$(( $(date +%s) - config_start ))
+    if [ $((config_elapsed + config_wait)) -ge $config_window_secs ]; then
+      break
+    fi
+    echo "[CONFIG] WARNING: Failed to load config (attempt $config_attempt/$config_max_attempts: $config_fail_reason) — retrying in ${config_wait}s"
     config_attempt=$((config_attempt + 1))
-    run_cancellable sleep 3
+    run_cancellable sleep "$config_wait"
   done
   rm -f "$config_err_file"
 
