@@ -151,6 +151,12 @@ on_term() {
 
 trap on_term TERM INT
 
+# Readiness marker for the slot probe (contract with osaas-deploy-manager#2632).
+# Present only while the app itself accepts connections on 8080: never while
+# the loading page or error page is served. Start without a stale one.
+READY_MARKER=/tmp/.osc-app-ready
+rm -f "$READY_MARKER"
+
 node /runner/loading-server.js &
 LOADING_PID=$!
 trap 'kill $LOADING_PID 2>/dev/null; wait $LOADING_PID 2>/dev/null' EXIT
@@ -764,6 +770,21 @@ env HOME="${NODE_HOME:-/home/node}" SHELL="${NODE_SHELL:-/bin/sh}" USER=node LOG
   setsid setpriv --reuid=node --regid=node --init-groups "${RUN_ARGS[@]}" &
 APP_PID=$!
 
+# Create the readiness marker once the app accepts a connection on 8080. The
+# loading server is already stopped here, so an accepted connection is the app's.
+# Shell builtins only (bash /dev/tcp).
+(
+  while kill -0 "$APP_PID" 2>/dev/null; do
+    if (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null || (exec 3<>/dev/tcp/localhost/8080) 2>/dev/null; then
+      : > "$READY_MARKER"
+      echo "Application accepts connections on port 8080"
+      exit 0
+    fi
+    sleep 0.5 2>/dev/null || sleep 1
+  done
+) &
+READY_PID=$!
+
 # A trapped signal interrupts `wait` (status > 128) while the app is still
 # running; wait again until the process is really gone.
 APP_EXIT=0
@@ -772,6 +793,12 @@ while true; do
   APP_EXIT=$?
   kill -0 "$APP_PID" 2>/dev/null || break
 done
+
+# The app is gone: stop the watcher before removing the marker so it cannot
+# recreate it, and never leave it behind for the error page.
+kill "$READY_PID" 2>/dev/null
+wait "$READY_PID" 2>/dev/null
+rm -f "$READY_MARKER"
 
 if [ "$SHUTDOWN" = "1" ]; then
   # Give leftover members of the app's process group (a server that outlived
