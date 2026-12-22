@@ -75,7 +75,7 @@ start_app() {
   RC=$?
 }
 
-# A source directory, and a /data holding a cache an earlier runner would trust
+# A source directory, and a /data holding a leftover cache
 reset_fixture() {
   local lockfile="$1" pm_name="$2" package_manager="$3"
   rm -rf "$UC" "$DATA"
@@ -85,8 +85,8 @@ reset_fixture() {
   else
     echo '{"scripts":{"build":"x"}}' > "$UC/package.json"
   fi
-  echo poison > "$DATA/node_modules/poison"
-  echo poison > "$DATA/next-cache/poison"
+  echo stale > "$DATA/node_modules/stale"
+  echo stale > "$DATA/next-cache/stale"
   if [ -n "$lockfile" ]; then
     echo lock > "$UC/$lockfile"
     echo "$pm_name:$(sha256sum "$UC/$lockfile" | cut -d' ' -f1)" > "$DATA/.lockfile-hash"
@@ -109,7 +109,7 @@ check() {
     grep -qxF "$expected" "$LOG" || { ok=0; echo "  start $n: '$expected' was not run"; }
   done
   [ "$(snapshot_data)" = "$before" ] || { ok=0; echo "  /data was changed"; }
-  [ ! -e "$UC/node_modules/poison" ] || { ok=0; echo "  node_modules was copied from /data"; }
+  [ ! -e "$UC/node_modules/stale" ] || { ok=0; echo "  node_modules was copied from /data"; }
   [ ! -L "$UC/.next/cache" ] || { ok=0; echo "  .next/cache is a link"; }
   if [ $ok = 1 ]; then
     pass "$label: installs on both starts, /data untouched"
