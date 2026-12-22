@@ -46,6 +46,27 @@ write_commit_info() {
   fi
 }
 
+# True if package.json in directory $1 has "osc": {"publicCommitInfo": true}.
+public_commit_info_opted_in() {
+  local pkg="$1/package.json"
+  [ -f "$pkg" ] && [ ! -L "$pkg" ] && jq -e '.osc.publicCommitInfo == true' "$pkg" >/dev/null 2>&1
+}
+
+# Write the public copy of the commit info ($1) for the app in directory $2.
+# A source cloned with a credential publishes only the hashes unless it opts in.
+publish_commit_info() {
+  local src="$1" work_dir="$2"
+  local dest="$work_dir/public/__osc/commit-info.json"
+  [ -f "$src" ] || return 0
+  mkdir -p "$work_dir/public/__osc"
+  if [ "$OSC_COMMIT_INFO_VISIBILITY" = "full" ] || public_commit_info_opted_in "$work_dir"; then
+    cp "$src" "$dest"
+  else
+    rm -f "$dest"
+    jq '{sha,shortSha}' "$src" > "$dest" || rm -f "$dest"
+  fi
+}
+
 if [ -z "$SOURCE_URL" ] && [ -z "$GITHUB_URL" ]; then
   echo "SOURCE_URL or GITHUB_URL must be set. Exiting."
   exit 1
@@ -65,6 +86,15 @@ fi
 # Prefer GIT_TOKEN; fall back to GITHUB_TOKEN for backward compatibility
 TOKEN="${GIT_TOKEN:-$GITHUB_TOKEN}"
 
+# A source cloned with a credential (token, or user info in the URL) is treated
+# as private. Decided here, before the config service exports anything.
+SOURCE_AUTHORITY="${SOURCE_URL#*://}"
+SOURCE_AUTHORITY="${SOURCE_AUTHORITY%%/*}"
+OSC_COMMIT_INFO_VISIBILITY="full"
+if [[ -n "$TOKEN" ]] || [[ "$SOURCE_URL" =~ ^https?:// && "$SOURCE_AUTHORITY" == *@* ]]; then
+  OSC_COMMIT_INFO_VISIBILITY="hashes"
+fi
+
 if [[ ! -z "$SOURCE_URL" ]] && [[ "$SOURCE_URL" =~ ^https?:// ]]; then
   GIT_URL="$SOURCE_URL"
 elif [[ ! -z "$SOURCE_URL" ]] && [[ "$SOURCE_URL" =~ ^s3://.*$ ]]; then
@@ -77,7 +107,7 @@ fail_source() {
   kill $LOADING_PID 2>/dev/null
   wait $LOADING_PID 2>/dev/null
   trap - EXIT
-  exec node /runner/loading-server.js error-page.html failed
+  OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" exec node /runner/loading-server.js error-page.html failed
 }
 
 # Empty the source directory, repository metadata included, so that nothing
@@ -175,7 +205,7 @@ trap on_term TERM INT
 READY_MARKER=/tmp/.osc-app-ready
 rm -f "$READY_MARKER"
 
-node /runner/loading-server.js &
+OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" node /runner/loading-server.js &
 LOADING_PID=$!
 trap 'kill $LOADING_PID 2>/dev/null; wait $LOADING_PID 2>/dev/null' EXIT
 
@@ -305,7 +335,7 @@ if [[ ! -z "$GIT_URL" ]]; then
     kill $LOADING_PID 2>/dev/null
     wait $LOADING_PID 2>/dev/null
     trap - EXIT
-    exec node /runner/loading-server.js error-page.html failed
+    OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" exec node /runner/loading-server.js error-page.html failed
   fi
   if [ -n "${GIT_COMMIT_SHA:-}" ]; then
     echo "checking out exact commit: $GIT_COMMIT_SHA"
@@ -497,7 +527,7 @@ if [[ ! -z "$OSC_ACCESS_TOKEN" ]] && [[ ! -z "$CONFIG_SVC" ]]; then
     kill $LOADING_PID 2>/dev/null
     wait $LOADING_PID 2>/dev/null
     trap - EXIT
-    exec node /runner/loading-server.js error-page.html failed
+    OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" exec node /runner/loading-server.js error-page.html failed
   fi
 
   if [ -n "$valid_exports" ]; then
@@ -681,10 +711,7 @@ if [ $BUILD_EXIT -eq 0 ]; then
   mkdir -p "$WORK_DIR/public"
   echo "OK" > "$WORK_DIR/public/healthz"
   # Make commit info available via static file serving (e.g. Next.js public dir)
-  if [ -f "/usercontent/.commit-info.json" ]; then
-    mkdir -p "$WORK_DIR/public/__osc"
-    cp /usercontent/.commit-info.json "$WORK_DIR/public/__osc/commit-info.json"
-  fi
+  publish_commit_info /usercontent/.commit-info.json "$WORK_DIR"
 fi
 
 chown node:node -R /usercontent/
@@ -695,7 +722,7 @@ trap - EXIT
 
 if [ $BUILD_EXIT -ne 0 ]; then
   echo "Build failed with exit code $BUILD_EXIT"
-  exec node /runner/loading-server.js error-page.html failed
+  OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" exec node /runner/loading-server.js error-page.html failed
 fi
 
 # The Docker image's CMD is fixed at build time (default: "npm start"), but
@@ -769,5 +796,5 @@ fi
 
 if [ $APP_EXIT -ne 0 ]; then
   echo "Application exited with code $APP_EXIT"
-  exec node /runner/loading-server.js error-page.html failed
+  OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" exec node /runner/loading-server.js error-page.html failed
 fi

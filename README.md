@@ -119,6 +119,27 @@ The container defaults to Node.js 24 and `npm`, but honors two standard fields i
 - **`engines.node`** — if the declared major version differs from the image default, the container switches to a bundled alternate Node major (18, 20, or 22) before installing and building. If the requested major isn't bundled, or the field can't be parsed, the image default is used.
 - **`packageManager`** (the [Corepack](https://nodejs.org/api/corepack.html) field, e.g. `"pnpm@9.12.0"` or `"yarn@4.5.0"`) — when present, `pnpm` or `yarn` is used for install/build/start instead of `npm`. When absent, behavior is unchanged: `npm install --include=dev` and `npm run build`/`build:app` as before.
 
+### Public commit information
+
+The runner records the deployed commit in `/usercontent/.commit-info.json`, and publishes a copy in two places that need no authentication: `GET /__osc/commit-info` while the loading or error page is served, and `public/__osc/commit-info.json` in the app directory after a successful build.
+
+What the public route and file return depends on how the source was cloned:
+
+- **Without a credential**: `sha`, `shortSha`, `message`, `author`, `date` and `recentCommits`.
+- **With a credential** (`GIT_TOKEN` or `GITHUB_TOKEN` set, or credentials in `SOURCE_URL`): only `sha` and `shortSha`. This applies to a public repository cloned with a token too.
+
+To publish the full information for a source cloned with a credential, opt in from the app's `package.json` (the one in the `SUB_PATH` directory if `SUB_PATH` is set, otherwise the repository root):
+
+```json
+{
+  "osc": {
+    "publicCommitInfo": true
+  }
+}
+```
+
+The file `/usercontent/.commit-info.json` always holds the full information.
+
 ### Signal handling / graceful shutdown
 
 When the container is stopped (restart, redeploy, scale down) the platform sends `SIGTERM` and, if the container is still running after the grace period (30 seconds by default on Open Source Cloud), `SIGKILL`.
