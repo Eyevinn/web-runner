@@ -40,12 +40,12 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Test 2: persisted remote URL uses the scrubbed host
+# Test 2: the clone URL, which git persists as origin, uses the scrubbed host
 # ---------------------------------------------------------------------------
-if grep -qF 'git -C /usercontent/ remote set-url origin "https://${GIT_HOST_PUBLIC}${GIT_PATH}"' "$ENTRYPOINT"; then
-  pass "remote set-url uses GIT_HOST_PUBLIC (credentials removed from .git/config)"
+if grep -qF 'clone "https://${GIT_HOST_PUBLIC}${GIT_PATH}" /usercontent/' "$ENTRYPOINT"; then
+  pass "clone URL is built from GIT_HOST_PUBLIC (no credentials in .git/config)"
 else
-  fail "remote set-url still uses GIT_HOST — credentials would leak into .git/config"
+  fail "clone URL is not built from GIT_HOST_PUBLIC: credentials could land in .git/config"
 fi
 
 # ---------------------------------------------------------------------------

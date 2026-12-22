@@ -103,10 +103,10 @@ else
 fi
 
 fetch_uses_auth_args=$(grep -cE 'git -C /usercontent/ "\$\{GIT_AUTH_ARGS\[@\]\}" fetch origin' "$ENTRYPOINT")
-if [ "$fetch_uses_auth_args" -ge 2 ]; then
-  pass "git fetch origin (default-branch and by-commit-sha paths) is invoked with \${GIT_AUTH_ARGS[@]}"
+if [ "$fetch_uses_auth_args" -ge 1 ]; then
+  pass "git fetch origin (by-commit-sha path) is invoked with \${GIT_AUTH_ARGS[@]}"
 else
-  fail "expected at least 2 'git fetch origin' invocations using \${GIT_AUTH_ARGS[@]}, found $fetch_uses_auth_args"
+  fail "expected at least 1 'git fetch origin' invocations using \${GIT_AUTH_ARGS[@]}, found $fetch_uses_auth_args"
 fi
 
 # ---------------------------------------------------------------------------
@@ -120,10 +120,10 @@ else
 fi
 
 scrub_call_count=$(grep -cE 'git_scrub_stderr git ' "$ENTRYPOINT")
-if [ "$scrub_call_count" -ge 3 ]; then
+if [ "$scrub_call_count" -ge 2 ]; then
   pass "git_scrub_stderr wraps clone and fetch network calls ($scrub_call_count call sites)"
 else
-  fail "expected at least 3 git_scrub_stderr-wrapped git invocations, found $scrub_call_count"
+  fail "expected at least 2 git_scrub_stderr-wrapped git invocations, found $scrub_call_count"
 fi
 
 # ---------------------------------------------------------------------------

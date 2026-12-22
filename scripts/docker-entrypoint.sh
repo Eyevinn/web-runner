@@ -71,6 +71,24 @@ elif [[ ! -z "$SOURCE_URL" ]] && [[ "$SOURCE_URL" =~ ^s3://.*$ ]]; then
   S3_URL="$SOURCE_URL"
 fi
 
+# Serve the failed page instead of installing, building or starting anything.
+fail_source() {
+  echo "Not starting the application: $1"
+  kill $LOADING_PID 2>/dev/null
+  wait $LOADING_PID 2>/dev/null
+  trap - EXIT
+  exec node /runner/loading-server.js error-page.html failed
+}
+
+# Empty the source directory, repository metadata included, so that nothing
+# from an earlier start is installed, built or run. Fails if anything is left.
+# Deletes with rm only: tests/test-entrypoint-clone-retry.sh stubs it.
+empty_source_dir() {
+  local left
+  run_cancellable rm -rf /usercontent/* /usercontent/.[!.]* /usercontent/..?*
+  left=$(ls -A /usercontent/) && [ -z "$left" ]
+}
+
 # BEGIN signal-handling
 # Graceful shutdown (Eyevinn/osaas-deploy-manager#1969).
 #
@@ -230,104 +248,81 @@ if [[ ! -z "$GIT_URL" ]]; then
 
   git config --global --add safe.directory /usercontent
 
-  if [ -d "/usercontent/.git" ]; then
-    echo "existing repo found, fetching updates"
-    # Auth travels via GIT_AUTH_ARGS (an HTTP header) rather than an
-    # embedded-credential remote URL, so there is nothing to inject into
-    # origin before fetching and nothing to scrub out afterward. Normalize
-    # origin to the credential-free URL regardless, in case this PVC's
-    # .git/config predates this fix and still has a credentialed origin.
-    git -C /usercontent/ remote set-url origin "https://${GIT_HOST_PUBLIC}${GIT_PATH}"
-    run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin
-    if [ -n "${GIT_COMMIT_SHA:-}" ]; then
-      echo "checking out exact commit: $GIT_COMMIT_SHA"
-      run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin "$GIT_COMMIT_SHA" 2>/dev/null || true
-      git -C /usercontent/ checkout --detach "$GIT_COMMIT_SHA"
-    elif [[ ! -z "$branch" ]]; then
-      echo "resetting to origin/$branch"
-      git -C /usercontent/ checkout "$branch" 2>/dev/null || true
-      git -C /usercontent/ reset --hard "origin/$branch"
-    else
-      # Detect default branch
-      default_branch=$(git -C /usercontent/ symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
-      if [ -z "$default_branch" ]; then
-        default_branch="main"
-      fi
-      echo "resetting to origin/$default_branch"
-      git -C /usercontent/ reset --hard "origin/$default_branch"
-    fi
-    echo "cleaning untracked files (preserving node_modules and .next)"
-    git -C /usercontent/ clean -fd --exclude=node_modules --exclude=.next
-    write_commit_info /usercontent
-  else
-    # Fresh clone — the URL is always credential-free; auth (if any) travels
-    # via GIT_AUTH_ARGS, so origin is never set with embedded credentials in
-    # the first place and there is nothing to scrub after cloning.
-    echo "ensure staging dir is empty"
-    rm -rf /usercontent/* /usercontent/.[!.]*
-    echo "cloning https://${GIT_HOST_PUBLIC}${GIT_PATH}"
-    # BEGIN clone-retry
-    # Retry a failed fresh clone with bounded backoff (a transient 5xx or
-    # network error at pod start must not leave the app on the failed page
-    # forever). Auth and not-found failures are permanent: one attempt only.
-    # Returns 0 on success, 1 when the clone failed for good.
-    clone_with_retry() {
-      local waits=(5 10 20 40 60 60) # seconds between attempts (~3 min total)
-      local max_attempts=$(( ${#waits[@]} + 1 ))
-      local attempt=1 rc errfile reason
-      errfile=$(mktemp)
-      while :; do
-        if [ "$attempt" -gt 1 ]; then
-          # A partial clone would make the next attempt fail with "destination path exists"
-          rm -rf /usercontent/* /usercontent/.[!.]*
-        fi
-        : > "$errfile"
-        run_cancellable git_scrub_stderr git "${GIT_AUTH_ARGS[@]}" clone "https://${GIT_HOST_PUBLIC}${GIT_PATH}" /usercontent/ 2>"$errfile"
-        rc=$?
-        if [ $rc -eq 0 ]; then
-          cat "$errfile" >&2
-          rm -f "$errfile"
-          return 0
-        fi
-        # The stderr scrubber is a process substitution: give it a moment to flush
-        run_cancellable sleep 1
-        cat "$errfile" >&2
-        reason=$(tr '\n' ' ' < "$errfile" | cut -c1-200)
-        if grep -qi "expired\|unauthorized\|401\|403\|404\|not found\|could not read Username\|Authentication failed" "$errfile"; then
-          echo "ERROR: clone failed with a permanent error (exit code $rc), not retrying"
-          rm -f "$errfile"
-          return 1
-        fi
-        if [ "$attempt" -ge "$max_attempts" ]; then
-          echo "ERROR: clone failed after $attempt attempt(s) (exit code $rc)"
-          rm -f "$errfile"
-          return 1
-        fi
-        echo "WARNING: clone failed (attempt $attempt/$max_attempts, exit code $rc: $reason) — retrying in ${waits[$((attempt - 1))]}s"
-        run_cancellable sleep "${waits[$((attempt - 1))]}"
-        attempt=$((attempt + 1))
-      done
-    }
-    # END clone-retry
-    if ! clone_with_retry; then
-      echo "Not starting the application: the source could not be cloned."
-      kill $LOADING_PID 2>/dev/null
-      wait $LOADING_PID 2>/dev/null
-      trap - EXIT
-      exec node /runner/loading-server.js error-page.html failed
-    fi
-    if [ -n "${GIT_COMMIT_SHA:-}" ]; then
-      echo "checking out exact commit: $GIT_COMMIT_SHA"
-      run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin "$GIT_COMMIT_SHA" 2>/dev/null || true
-      git -C /usercontent/ checkout --detach "$GIT_COMMIT_SHA"
-    elif [[ ! -z "$branch" ]]; then
-      echo "checking out branch: $branch"
-      git -C /usercontent/ checkout "$branch"
-    fi
-    write_commit_info /usercontent
+  # Every start clones into an empty directory. The URL is always
+  # credential-free; auth (if any) travels
+  # via GIT_AUTH_ARGS, so origin is never set with embedded credentials in
+  # the first place and there is nothing to scrub after cloning.
+  echo "ensure staging dir is empty"
+  if ! empty_source_dir; then
+    fail_source "the source directory could not be emptied."
   fi
+  echo "cloning https://${GIT_HOST_PUBLIC}${GIT_PATH}"
+  # BEGIN clone-retry
+  # Retry a failed fresh clone with bounded backoff (a transient 5xx or
+  # network error at pod start must not leave the app on the failed page
+  # forever). Auth and not-found failures are permanent: one attempt only.
+  # Returns 0 on success, 1 when the clone failed for good.
+  clone_with_retry() {
+    local waits=(5 10 20 40 60 60) # seconds between attempts (~3 min total)
+    local max_attempts=$(( ${#waits[@]} + 1 ))
+    local attempt=1 rc errfile reason
+    errfile=$(mktemp)
+    while :; do
+      if [ "$attempt" -gt 1 ]; then
+        # A partial clone would make the next attempt fail with "destination path exists"
+        rm -rf /usercontent/* /usercontent/.[!.]* /usercontent/..?*
+      fi
+      : > "$errfile"
+      run_cancellable git_scrub_stderr git "${GIT_AUTH_ARGS[@]}" clone "https://${GIT_HOST_PUBLIC}${GIT_PATH}" /usercontent/ 2>"$errfile"
+      rc=$?
+      if [ $rc -eq 0 ]; then
+        cat "$errfile" >&2
+        rm -f "$errfile"
+        return 0
+      fi
+      # The stderr scrubber is a process substitution: give it a moment to flush
+      run_cancellable sleep 1
+      cat "$errfile" >&2
+      reason=$(tr '\n' ' ' < "$errfile" | cut -c1-200)
+      if grep -qi "expired\|unauthorized\|401\|403\|404\|not found\|could not read Username\|Authentication failed" "$errfile"; then
+        echo "ERROR: clone failed with a permanent error (exit code $rc), not retrying"
+        rm -f "$errfile"
+        return 1
+      fi
+      if [ "$attempt" -ge "$max_attempts" ]; then
+        echo "ERROR: clone failed after $attempt attempt(s) (exit code $rc)"
+        rm -f "$errfile"
+        return 1
+      fi
+      echo "WARNING: clone failed (attempt $attempt/$max_attempts, exit code $rc: $reason) — retrying in ${waits[$((attempt - 1))]}s"
+      run_cancellable sleep "${waits[$((attempt - 1))]}"
+      attempt=$((attempt + 1))
+    done
+  }
+  # END clone-retry
+  if ! clone_with_retry; then
+    echo "Not starting the application: the source could not be cloned."
+    kill $LOADING_PID 2>/dev/null
+    wait $LOADING_PID 2>/dev/null
+    trap - EXIT
+    exec node /runner/loading-server.js error-page.html failed
+  fi
+  if [ -n "${GIT_COMMIT_SHA:-}" ]; then
+    echo "checking out exact commit: $GIT_COMMIT_SHA"
+    run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin "$GIT_COMMIT_SHA" 2>/dev/null || true
+    git -C /usercontent/ checkout --detach "$GIT_COMMIT_SHA"
+  elif [[ ! -z "$branch" ]]; then
+    echo "checking out branch: $branch"
+    git -C /usercontent/ checkout "$branch"
+  fi
+  write_commit_info /usercontent
 elif [[ ! -z "$S3_URL" ]]; then
   if [[ "$S3_URL" =~ ^.*\.zip$ ]]; then
+    echo "ensure staging dir is empty"
+    if ! empty_source_dir; then
+      fail_source "the source directory could not be emptied."
+    fi
+    rm -f /usercontent.zip
     echo "downloading $S3_URL"
     if [[ ! -z "$S3_ENDPOINT_URL" ]]; then
       echo "using S3 endpoint URL: $S3_ENDPOINT_URL"
@@ -335,8 +330,14 @@ elif [[ ! -z "$S3_URL" ]]; then
     else
       run_cancellable aws s3 cp "$S3_URL" /usercontent.zip
     fi
+    if [ $? -ne 0 ]; then
+      fail_source "the source could not be downloaded."
+    fi
     echo "unzipping /usercontent.zip"
-    run_cancellable unzip -q /usercontent.zip -d /usercontent/ && rm -f /usercontent.zip
+    if ! run_cancellable unzip -q /usercontent.zip -d /usercontent/; then
+      fail_source "the source could not be unpacked."
+    fi
+    rm -f /usercontent.zip
     # Remove any node_modules directory if it exists
     rm -rf /usercontent/node_modules
   fi
