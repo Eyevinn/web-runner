@@ -6,12 +6,27 @@ const file = process.argv[2] || "loading-page.html";
 const buildStatus = process.argv[3] || "building";
 const html = fs.readFileSync(path.join(__dirname, file));
 const port = process.env.PORT || 8080;
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+
+// Reads the commit info only if the name is a regular file. The checks are made
+// on the opened descriptor, and O_NONBLOCK keeps the open from waiting on a FIFO.
+function readCommitInfo() {
+  const fd = fs.openSync("/usercontent/.commit-info.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) {
+      throw new Error("commit info is not a regular file");
+    }
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 const server = http
   .createServer((req, res) => {
     if (req.url === "/__osc/commit-info") {
       try {
-        const info = fs.readFileSync("/usercontent/.commit-info.json", "utf8");
+        const info = readCommitInfo();
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(info);
       } catch {
