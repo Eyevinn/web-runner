@@ -57,6 +57,10 @@ Copy this file to the S3 bucket and then run container providing S3 URL and acce
 
 The web application is now available at http://localhost:8080
 
+### Source directory
+
+With a git URL or a `.zip` file on S3, every container start empties the source directory and fetches the source again, so files the app writes there do not survive a restart.
+
 ## Environment Variables
 
 | Variable | Required | Description |
