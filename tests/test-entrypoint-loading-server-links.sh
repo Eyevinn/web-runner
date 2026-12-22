@@ -45,11 +45,11 @@ request() {
   TYPE=${out#* }
 }
 
-# start_server [loading server arguments]
+# start_server [loading server arguments], as for a source cloned without a credential
 start_server() {
   stop_server
   PORT=$(node -e 'const s=require("net").createServer().listen(0,()=>{console.log(s.address().port);s.close()})')
-  PORT=$PORT node "$TMP/runner/loading-server.js" "$@" > "$TMP/server.log" 2>&1 &
+  OSC_COMMIT_INFO_VISIBILITY=full PORT=$PORT node "$TMP/runner/loading-server.js" "$@" > "$TMP/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 50); do
     request /healthz
