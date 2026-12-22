@@ -547,7 +547,7 @@ fi
 # engines.node / packageManager detection
 #
 # Both fields live in the deployed app's package.json ($WORK_DIR/package.json)
-# and must be resolved before any cache-restore or install step below, since
+# and must be resolved before the install step below, since
 # they determine which Node binary and which package manager to use.
 #
 # When package.json has neither field (the overwhelming majority of existing
@@ -609,45 +609,20 @@ if [ -f "$PKG_JSON" ]; then
   fi
 fi
 
-# Set up cache directories on persistent volume if available
-if [ -w "/data" ]; then
-  mkdir -p /data/node_modules /data/next-cache
-  # Ensure the node user owns PVC cache directories to prevent EACCES at runtime
-  chown -R node:node /data/next-cache 2>/dev/null || true
-  chown -R node:node /data/node_modules 2>/dev/null || true
-
-  # Set up .next/cache symlink (next build follows symlinks correctly)
-  mkdir -p "$WORK_DIR/.next"
-  if [ ! -L "$WORK_DIR/.next/cache" ]; then
-    rm -rf "$WORK_DIR/.next/cache"
-    ln -s /data/next-cache "$WORK_DIR/.next/cache"
-  fi
+# Earlier runner versions linked .next/cache into /data. The source directory can
+# outlive the container, so drop that link and let the build create a real
+# directory. readlink only reads the link itself.
+if [ -L "$WORK_DIR/.next/cache" ] && [ "$(readlink "$WORK_DIR/.next/cache")" = "/data/next-cache" ]; then
+  rm -f "$WORK_DIR/.next/cache"
 fi
 
-# Check if install can be skipped (lockfile unchanged + cached node_modules).
-# The lockfile checked depends on the detected package manager, and the
-# cache key includes the package manager name — otherwise a node_modules
-# cached under one manager could be silently restored into a project now
-# using a different one (e.g. an npm-installed node_modules over a pnpm
-# project), or the cache would simply never hit for non-npm projects.
+# The lockfile the install step looks for depends on the detected package
+# manager. Every start installs: nothing is restored from an earlier one.
 LOCKFILE_NAME="package-lock.json"
 case "$PM_NAME" in
   pnpm) LOCKFILE_NAME="pnpm-lock.yaml" ;;
   yarn) LOCKFILE_NAME="yarn.lock" ;;
 esac
-
-LOCKFILE_HASH=""
-if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
-  LOCKFILE_HASH=$(sha256sum "$WORK_DIR/$LOCKFILE_NAME" | cut -d' ' -f1)
-fi
-CACHE_KEY=""
-if [ -n "$LOCKFILE_HASH" ]; then
-  CACHE_KEY="$PM_NAME:$LOCKFILE_HASH"
-fi
-CACHED_KEY=""
-if [ -f "/data/.lockfile-hash" ]; then
-  CACHED_KEY=$(cat /data/.lockfile-hash)
-fi
 
 cd "$WORK_DIR"
 # Global husky install is unrelated to the app's own package manager choice
@@ -655,60 +630,40 @@ cd "$WORK_DIR"
 # so it always uses npm regardless of the detected packageManager.
 run_cancellable npm install -g husky 2>/dev/null || true
 
-# Restore node_modules from PVC cache if lockfile+package-manager unchanged.
-# Note: we do NOT symlink node_modules because npm's reify step removes
-# symlinks ("Removing non-directory") and creates a real directory,
-# defeating the cache. Instead we copy from the PVC backup.
-if [ -w "/data" ] && [ "$(ls -A /data/node_modules 2>/dev/null)" ] && [ -n "$CACHE_KEY" ] && [ "$CACHE_KEY" = "$CACHED_KEY" ]; then
-  echo "$LOCKFILE_NAME unchanged (package manager: $PM_NAME), restoring node_modules from cache"
-  rm -rf "$WORK_DIR/node_modules"
-  run_cancellable cp -a /data/node_modules "$WORK_DIR/node_modules"
-else
-  case "$PM_NAME" in
-    pnpm)
+case "$PM_NAME" in
+  pnpm)
+    if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
+      echo "running pnpm install --frozen-lockfile"
+      run_cancellable pnpm install --frozen-lockfile
+    else
+      echo "running pnpm install (no lockfile present)"
+      run_cancellable pnpm install
+    fi
+    ;;
+  yarn)
+    if [[ "$PM_VERSION" == 1.* ]]; then
       if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
-        echo "running pnpm install --frozen-lockfile"
-        run_cancellable pnpm install --frozen-lockfile
+        echo "running yarn install --frozen-lockfile (yarn classic)"
+        run_cancellable yarn install --frozen-lockfile
       else
-        echo "running pnpm install (no lockfile present)"
-        run_cancellable pnpm install
+        echo "running yarn install (yarn classic, no lockfile present)"
+        run_cancellable yarn install
       fi
-      ;;
-    yarn)
-      if [[ "$PM_VERSION" == 1.* ]]; then
-        if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
-          echo "running yarn install --frozen-lockfile (yarn classic)"
-          run_cancellable yarn install --frozen-lockfile
-        else
-          echo "running yarn install (yarn classic, no lockfile present)"
-          run_cancellable yarn install
-        fi
+    else
+      if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
+        echo "running yarn install --immutable (yarn berry)"
+        run_cancellable yarn install --immutable
       else
-        if [ -f "$WORK_DIR/$LOCKFILE_NAME" ]; then
-          echo "running yarn install --immutable (yarn berry)"
-          run_cancellable yarn install --immutable
-        else
-          echo "running yarn install (yarn berry, no lockfile present)"
-          run_cancellable yarn install
-        fi
+        echo "running yarn install (yarn berry, no lockfile present)"
+        run_cancellable yarn install
       fi
-      ;;
-    *)
-      echo "running npm install"
-      run_cancellable npm install --include=dev
-      ;;
-  esac
-  # Cache node_modules and the lockfile+package-manager key to PVC. Guarded
-  # with -d since a Yarn Berry project using PnP (no node_modules directory)
-  # has nothing to cache — that's a documented limitation, not a bug: the
-  # install just always runs fresh for PnP projects.
-  if [ -n "$CACHE_KEY" ] && [ -w "/data" ] && [ -d "$WORK_DIR/node_modules" ]; then
-    echo "$CACHE_KEY" > /data/.lockfile-hash
-    echo "caching node_modules to PVC"
-    rm -rf /data/node_modules
-    run_cancellable cp -a "$WORK_DIR/node_modules" /data/node_modules
-  fi
-fi
+    fi
+    ;;
+  *)
+    echo "running npm install"
+    run_cancellable npm install --include=dev
+    ;;
+esac
 
 BUILD_EXIT=0
 if has_script build; then

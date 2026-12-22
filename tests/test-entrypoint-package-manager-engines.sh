@@ -97,15 +97,8 @@ assert_contains \
   "$ENTRYPOINT"
 
 # ---------------------------------------------------------------------------
-# Test 3: the lockfile-hash PVC cache key is scoped per package manager
-# (prevents restoring an npm-installed node_modules over a pnpm/yarn
-# project, or vice versa)
+# Test 3: the lockfile checked by the install step follows the package manager
 # ---------------------------------------------------------------------------
-assert_contains \
-  "cache key combines package manager name with the lockfile hash" \
-  'CACHE_KEY="$PM_NAME:$LOCKFILE_HASH"' \
-  "$ENTRYPOINT"
-
 assert_contains \
   "lockfile name is selected based on detected package manager" \
   'pnpm) LOCKFILE_NAME="pnpm-lock.yaml" ;;' \
