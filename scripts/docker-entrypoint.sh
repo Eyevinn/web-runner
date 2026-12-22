@@ -137,6 +137,24 @@ CHILD_PID=""
 APP_PID=""
 LOADING_PID=""
 SIGNALLED_PIDS=" "
+# PATH as the container started, before any configuration is loaded.
+readonly OSC_RUNNER_STARTUP_PATH="$PATH"
+
+# Once the app is started, the commands this script runs must not take their
+# environment or working directory from the app. Removes the export attribute
+# from every variable (the script keeps the values), then exports only what the
+# runner's own commands need: the startup PATH, and PORT and SUB_PATH for the
+# loading server. Shell builtins only.
+reset_runner_environment() {
+  local osc_name
+  unset IFS
+  for osc_name in $(compgen -e); do
+    export -n "$osc_name"
+  done
+  PATH="$OSC_RUNNER_STARTUP_PATH"
+  export PATH PORT SUB_PATH
+  cd /runner 2>/dev/null || cd /
+}
 
 # Run a command as a background job so a pending SIGTERM/SIGINT trap fires at
 # once. Returns the command's exit status.
@@ -186,6 +204,7 @@ signal_app_leaves() {
 on_term() {
   SHUTDOWN=1
   if [ -n "$APP_PID" ]; then
+    reset_runner_environment
     # Application is running: forward and let the main loop wait for it.
     signal_app_leaves
     return 0
@@ -752,6 +771,7 @@ NODE_SHELL=$(echo "$NODE_PASSWD" | cut -d: -f7)
 env HOME="${NODE_HOME:-/home/node}" SHELL="${NODE_SHELL:-/bin/sh}" USER=node LOGNAME=node \
   setsid setpriv --reuid=node --regid=node --init-groups "${RUN_ARGS[@]}" &
 APP_PID=$!
+reset_runner_environment
 
 # Create the readiness marker once the app accepts a connection on 8080. The
 # loading server is already stopped here, so an accepted connection is the app's.

@@ -79,6 +79,9 @@ cat > "$TMP/bin/getent" <<'STUB'
 echo "node:x:1000:1000:Linux User,,,:/home/node:/bin/ash"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/chown"
+# The server started after the app exits does not get the test's variables, so
+# write them into the node stub.
+sed -i -e "2i STUB_DIR='$TMP'" -e "2i MARKER='$MARKER'" "$TMP/bin/node"
 chmod +x "$TMP"/bin/*
 
 # Final block (app start to exit) with the signal-handling helpers.

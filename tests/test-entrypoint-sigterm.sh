@@ -114,6 +114,9 @@ cat > "$TMP/bin/chown" <<'STUB'
 exit 0
 STUB
 mkdir -p "$TMP/bin2" && cp "$TMP/bin/setpriv" "$TMP/bin/getent" "$TMP/bin/chown" "$TMP/bin2/"
+# The server started after the app exits does not get the test's variables, so
+# write them into the node stub.
+sed -i -e "2i STUB_DIR='$TMP'" "$TMP/bin/node"
 chmod +x "$TMP"/bin/* "$TMP"/bin2/*
 
 # ------------------------------------------------- assemble the code under test
