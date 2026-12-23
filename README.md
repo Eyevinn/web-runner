@@ -36,6 +36,8 @@ Run container providing a GitHub url and token:
 
 The web application is now available at http://localhost:8080
 
+To run a branch or tag other than the default one, add it as a URL fragment: `SOURCE_URL=https://github.com/<org>/<repo>#<branch-or-tag>`. To run an exact commit, set `GIT_COMMIT_SHA`, which takes precedence over the fragment. If the requested branch, tag or commit cannot be checked out, nothing is installed or started: the log has an `ERROR` line naming it, `/healthz` answers 500 `{"status":"build-failed"}` and other paths answer 503 with the error page.
+
 ### Source code on S3 bucket
 
 Source code can be packaged into a zip file and uploaded to an S3 bucket. To create the zip file go to the projects directory and run.
@@ -67,6 +69,7 @@ With a git URL or a `.zip` file on S3, every container start empties the source 
 |---|---|---|
 | `GITHUB_URL` | Yes* | HTTPS URL to the GitHub repository to clone. Deprecated alias for `SOURCE_URL`. |
 | `SOURCE_URL` | Yes* | URL to the source code. Accepts HTTPS git URLs (any host) or `s3://bucket/path.zip`. |
+| `GIT_COMMIT_SHA` | No | Exact commit to check out. The start fails if it cannot be checked out. |
 | `GIT_TOKEN` | No | Personal access token for cloning private repositories. Preferred over `GITHUB_TOKEN`. |
 | `GITHUB_TOKEN` | No | Alias for `GIT_TOKEN` (kept for backward compatibility). |
 | `OSC_ACCESS_TOKEN` | No | Service access token issued by Eyevinn OSC. Required when `CONFIG_SVC` is set to load environment variables from the Application Config Service. |
