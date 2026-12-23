@@ -29,7 +29,7 @@ PORT=$((20000 + RANDOM % 20000))
 MARKER="$TMP/ready"
 export REAL_NODE STUB_DIR="$TMP" PORT MARKER
 
-if grep -q '^READY_MARKER=/tmp/.osc-app-ready$' "$ENTRYPOINT"; then
+if grep -q '^readonly OSC_RUNNER_READY_MARKER=/tmp/.osc-app-ready$' "$ENTRYPOINT"; then
   pass "marker path is /tmp/.osc-app-ready"
 else
   fail "marker path is /tmp/.osc-app-ready"
@@ -40,6 +40,7 @@ fi
 cat > "$TMP/app.js" <<'JS'
 const fs = require('fs'), net = require('net');
 const d = process.env.STUB_DIR;
+fs.writeFileSync(d + '/app_env', `${process.env.READY_MARKER}\n${process.env.OTHER_VALUE}\n`);
 fs.writeFileSync(d + '/app_started', '1');
 setTimeout(() => {
   net.createServer((s) => s.end()).listen(Number(process.env.PORT), '0.0.0.0', () => {
@@ -79,6 +80,12 @@ cat > "$TMP/bin/getent" <<'STUB'
 echo "node:x:1000:1000:Linux User,,,:/home/node:/bin/ash"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/chown"
+# Configuration service stand-in: prints what the test put in the file.
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMP/config" > "$TMP/bin/osc"
+cat > "$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '{"code":"refresh_token_invalid"}\n401\n'
+STUB
 # The server started after the app exits does not get the test's variables, so
 # write them into the node stub.
 sed -i -e "2i STUB_DIR='$TMP'" -e "2i MARKER='$MARKER'" "$TMP/bin/node"
@@ -97,17 +104,22 @@ fi
   sed -n "${hstart},${hend}p" "$ENTRYPOINT"
   echo 'trap on_term TERM INT'
   echo 'PM_NAME="${PM_NAME:-npm}"'
-  echo "READY_MARKER=$MARKER"
+  echo "OSC_RUNNER_READY_MARKER=$MARKER"
   sed -n "${fstart},\$p" "$ENTRYPOINT"
 } | sed "s#/dev/tcp/127.0.0.1/8080#/dev/tcp/127.0.0.1/$PORT#; s#/dev/tcp/localhost/8080#/dev/tcp/localhost/$PORT#" > "$TMP/final.sh"
 grep -q "/dev/tcp/127.0.0.1/$PORT" "$TMP/final.sh" || { echo "FAIL: probe port not rewritten"; exit 1; }
 
-# Whole entrypoint with its paths pointed at the sandbox (build-failure case).
-sed -e "s#/usercontent#$TMP/uc#g; s#/tmp/.osc-app-ready#$MARKER#g; s#/dev/tcp/127.0.0.1/8080#/dev/tcp/127.0.0.1/$PORT#; s#/dev/tcp/localhost/8080#/dev/tcp/localhost/$PORT#" "$ENTRYPOINT" > "$TMP/entry.sh"
+# Whole entrypoint with its paths pointed at the sandbox. Refuses to run if a
+# literal source directory path survives the rewrite.
+sed -e "s#/usercontent#$TMP/uc#g; s#/usr/local/bin/osc#$TMP/bin/osc#g; s#/tmp/.osc-app-ready#$MARKER#g; s#/dev/tcp/127.0.0.1/8080#/dev/tcp/127.0.0.1/$PORT#; s#/dev/tcp/localhost/8080#/dev/tcp/localhost/$PORT#" "$ENTRYPOINT" > "$TMP/entry.sh"
+if grep -q '/usercontent' "$TMP/entry.sh"; then
+  echo "FAIL: source directory path was not rewritten"
+  exit 1
+fi
 echo '{"scripts":{"build":"x"}}' > "$TMP/uc/package.json"
 
 ORIG_PATH="$PATH"
-clean() { rm -f "$TMP"/{app_started,app_listening,errpage_args,marker_at_errpage,seen_present,seen_present_early} "$MARKER"; }
+clean() { rm -f "$TMP"/{app_env,own,target,config,app_started,app_listening,errpage_args,marker_at_errpage,seen_present,seen_present_early} "$MARKER"; }
 
 # Records whether the marker is ever present, and whether it was present
 # before the app listened (a violation).
@@ -182,6 +194,56 @@ else
   fail "3 failing build: errpage='$(cat "$TMP/errpage_args" 2>/dev/null)' marker_at_errpage='$(cat "$TMP/marker_at_errpage" 2>/dev/null)' app_started=$([ -e "$TMP/app_started" ] && echo yes || echo no) rc=$RC"
   sed 's/^/  | /' "$TMP/out" | head -15
 fi
+
+# Start the whole entrypoint in the background: [extra env assignments]
+start_entry() {
+  env -u CONFIG_SVC -u CONFIG_API_KEY -u GIT_URL -u GITHUB_URL -u GIT_TOKEN \
+    SOURCE_URL="s3://bucket/not-a-zip.txt" "$@" \
+    timeout 30 bash "$TMP/entry.sh" npm start > "$TMP/out" 2>&1 &
+  EP=$!
+}
+wait_for_file() { local i; for i in $(seq 1 100); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
+wait_for_accept() { local i; for i in $(seq 1 100); do grep -q "accepts connections" "$TMP/out" && return 0; sleep 0.1; done; return 1; }
+
+# ---- 4: configured values named like the marker variable do not move it.
+clean
+export PATH="$TMP/bin:$ORIG_PATH"
+echo keep > "$TMP/own"
+cat > "$TMP/config" <<CONFIG
+export READY_MARKER="$TMP/own"
+export OSC_RUNNER_READY_MARKER="$TMP/own"
+export OTHER_VALUE="other"
+CONFIG
+start_entry CONFIG_SVC=cfg OSC_ACCESS_TOKEN=x
+wait_for_accept
+[ -f "$MARKER" ] && pass "4a configured name: marker is at the runner's path" || fail "4a configured name: no marker at the runner's path"
+[ "$(cat "$TMP/own" 2>/dev/null)" = keep ] && pass "4b configured file unchanged while the app runs" || fail "4b configured file changed while the app runs"
+[ "$(cat "$TMP/app_env" 2>/dev/null)" = "$TMP/own
+other" ] && pass "4c app receives its configured values" || fail "4c app environment: $(cat "$TMP/app_env" 2>/dev/null)"
+kill -TERM "$EP"
+wait "$EP"
+[ "$(cat "$TMP/own" 2>/dev/null)" = keep ] && [ ! -e "$MARKER" ] && pass "4d after stop: configured file unchanged, marker removed" || fail "4d after stop"
+export PATH="$ORIG_PATH"
+
+# ---- 5: a link at the marker path is replaced, never written through.
+for kind in existing dangling; do
+  clean
+  export PATH="$TMP/bin:$ORIG_PATH"
+  [ "$kind" = existing ] && echo keep > "$TMP/target"
+  start_entry APP_DELAY=1500
+  wait_for_file "$TMP/app_started"
+  ln -s "$TMP/target" "$MARKER"
+  wait_for_accept
+  if [ "$kind" = existing ]; then
+    [ "$(cat "$TMP/target" 2>/dev/null)" = keep ] && pass "5 $kind link: target unchanged" || fail "5 $kind link: target changed"
+  else
+    [ ! -e "$TMP/target" ] && pass "5 $kind link: target not created" || fail "5 $kind link: target created"
+  fi
+  [ -f "$MARKER" ] && [ ! -L "$MARKER" ] && pass "5 $kind link: marker is a regular file" || fail "5 $kind link: marker is not a regular file"
+  kill -TERM "$EP"
+  wait "$EP"
+  export PATH="$ORIG_PATH"
+done
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

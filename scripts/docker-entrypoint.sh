@@ -226,8 +226,10 @@ trap on_term TERM INT
 # Readiness marker for the slot probe (contract with osaas-deploy-manager#2632).
 # Present only while the app itself accepts connections on 8080: never while
 # the loading page or error page is served. Start without a stale one.
-READY_MARKER=/tmp/.osc-app-ready
-rm -f "$READY_MARKER"
+# The path is the runner's own: a reserved, read-only name that loaded
+# configuration cannot redirect.
+readonly OSC_RUNNER_READY_MARKER=/tmp/.osc-app-ready
+rm -f "$OSC_RUNNER_READY_MARKER"
 
 OSC_COMMIT_INFO_VISIBILITY="$OSC_COMMIT_INFO_VISIBILITY" node /runner/loading-server.js &
 LOADING_PID=$!
@@ -783,11 +785,15 @@ reset_runner_environment
 
 # Create the readiness marker once the app accepts a connection on 8080. The
 # loading server is already stopped here, so an accepted connection is the app's.
-# Shell builtins only (bash /dev/tcp).
+# The probe uses shell builtins only (bash /dev/tcp). An existing entry at the
+# marker path is removed, not written through: rm comes from the startup PATH and
+# noclobber makes the create fail if something has reappeared there.
 (
   while kill -0 "$APP_PID" 2>/dev/null; do
     if (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null || (exec 3<>/dev/tcp/localhost/8080) 2>/dev/null; then
-      : > "$READY_MARKER"
+      rm -f "$OSC_RUNNER_READY_MARKER"
+      set -C
+      : > "$OSC_RUNNER_READY_MARKER"
       echo "Application accepts connections on port 8080"
       exit 0
     fi
@@ -809,7 +815,7 @@ done
 # recreate it, and never leave it behind for the error page.
 kill "$READY_PID" 2>/dev/null
 wait "$READY_PID" 2>/dev/null
-rm -f "$READY_MARKER"
+rm -f "$OSC_RUNNER_READY_MARKER"
 
 if [ "$SHUTDOWN" = "1" ]; then
   # Give leftover members of the app's process group (a server that outlived
