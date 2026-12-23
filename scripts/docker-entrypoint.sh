@@ -101,6 +101,11 @@ elif [[ ! -z "$SOURCE_URL" ]] && [[ "$SOURCE_URL" =~ ^s3://.*$ ]]; then
   S3_URL="$SOURCE_URL"
 fi
 
+# Remove anything credential-shaped from a requested ref before it is logged.
+redact_ref() {
+  printf '%s' "$1" | sed -r 's/gh[pso]_[A-Za-z0-9]{20,}/[REDACTED]/g; s#://[^/]*@#://[REDACTED]@#g'
+}
+
 # Serve the failed page instead of installing, building or starting anything.
 fail_source() {
   echo "Not starting the application: $1"
@@ -359,10 +364,13 @@ if [[ ! -z "$GIT_URL" ]]; then
   if [ -n "${GIT_COMMIT_SHA:-}" ]; then
     echo "checking out exact commit: $GIT_COMMIT_SHA"
     run_cancellable git_scrub_stderr git -C /usercontent/ "${GIT_AUTH_ARGS[@]}" fetch origin "$GIT_COMMIT_SHA" 2>/dev/null || true
-    git -C /usercontent/ checkout --detach "$GIT_COMMIT_SHA"
+    git_scrub_stderr git -C /usercontent/ checkout --detach "$GIT_COMMIT_SHA" -- ||
+      fail_source "ERROR: could not check out the requested commit '$(redact_ref "$GIT_COMMIT_SHA")': see the git error above. Check that the commit exists in the repository."
   elif [[ ! -z "$branch" ]]; then
-    echo "checking out branch: $branch"
-    git -C /usercontent/ checkout "$branch"
+    echo "checking out branch: $(redact_ref "$branch")"
+    # The trailing -- makes git read the value as a ref, never as a file path
+    git_scrub_stderr git -C /usercontent/ checkout "$branch" -- ||
+      fail_source "ERROR: could not check out the requested branch or tag '$(redact_ref "$branch")': see the git error above. Check that it exists in the repository."
   fi
   write_commit_info /usercontent
 elif [[ ! -z "$S3_URL" ]]; then

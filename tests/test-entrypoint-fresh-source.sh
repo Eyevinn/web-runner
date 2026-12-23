@@ -143,6 +143,35 @@ add_content
 start "$URL" GIT_COMMIT_SHA="$SHA_A"
 if started && head_is "$SHA_A" && nothing_added; then pass "git: GIT_COMMIT_SHA checks out the earlier revision only"; else fail "git: rollback by commit (rc=$RC)"; fi
 
+# ------------------------------------------------------------- requested ref
+git -C "$ORIGIN" update-ref refs/tags/v1 "$SHA_A"
+git -C "$ORIGIN" update-ref refs/heads/other "$SHA_A"
+git -C "$ORIGIN" update-ref refs/heads/rev.txt "$SHA_A"
+(
+  cd "$TMP/work" || exit 1
+  mkdir docs && echo d > docs/d && git add docs && git commit -qm C && git push -q origin main
+)
+SHA_C=$(git -C "$TMP/work" rev-parse HEAD)
+git -C "$ORIGIN" update-ref refs/heads/docs "$SHA_A"
+
+for ref in other v1 rev.txt docs; do
+  start "$URL#$ref"
+  if started && head_is "$SHA_A" && ! grep -q "ERROR" "$TMP/out"; then pass "git: existing ref '$ref' is the revision that runs"; else fail "git: ref '$ref' (rc=$RC)"; fi
+done
+
+for ref in missing package.json; do
+  start "$URL#$ref"
+  if refused && grep -q "ERROR: could not check out the requested branch or tag '$ref'" "$TMP/out"; then pass "git: unknown ref '$ref' serves the failed page"; else fail "git: unknown ref '$ref' (rc=$RC)"; fi
+done
+
+start "$URL" GIT_COMMIT_SHA=0000000000000000000000000000000000000000
+if refused && grep -q "ERROR: could not check out the requested commit '0000000000000000000000000000000000000000'" "$TMP/out"; then pass "git: unknown commit serves the failed page"; else fail "git: unknown commit (rc=$RC)"; fi
+
+start "$URL#ghp_abcdefghijklmnopqrstuvwxyz"
+if refused && ! grep -q "ghp_abc" "$TMP/out"; then pass "git: token-shaped ref is redacted in the log"; else fail "git: ref redaction (rc=$RC)"; fi
+
+git -C "$ORIGIN" update-ref refs/heads/main "$SHA_B"
+
 start "$URL"
 add_content
 mv "$ORIGIN" "$ORIGIN.gone"
