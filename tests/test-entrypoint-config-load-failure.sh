@@ -129,7 +129,7 @@ done
 run_block expired
 [ "$NODE_ARGS" = "$FAILED_ARGS" ] && pass "expired -> failed state" || fail "expired -> failed state"
 [ "$CLI_CALLS" = "1" ] && pass "expired -> no retry" || fail "expired -> expected 1 attempt, got $CLI_CALLS"
-echo "$OUT" | grep -q "refresh-app-config" && pass "expired -> refresh-app-config hint kept" || fail "expired -> hint missing"
+echo "$OUT" | grep -q "update-my-app-config" && pass "expired -> update-my-app-config hint kept" || fail "expired -> hint missing"
 
 # Each permanent signature: one attempt, no wait, failed state at once
 for mode in expired unauthorized http401 notfound http404; do

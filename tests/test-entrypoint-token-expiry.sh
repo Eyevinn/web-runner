@@ -16,7 +16,7 @@
 #     echo "[CONFIG] Output: $output"
 #     if echo "$output" | grep -qi "expired\|unauthorized\|401"; then
 #       echo "[CONFIG] Action required: Your OSC_ACCESS_TOKEN may have expired."
-#       echo "[CONFIG] Use the 'refresh-app-config' MCP tool to issue a fresh token."
+#       echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this."
 #     fi
 #
 # We test the logic by sourcing a self-contained reimplementation of the
@@ -72,11 +72,11 @@ else
   fail "Actionable expiry message ('OSC_ACCESS_TOKEN may have expired') is missing"
 fi
 
-# Test 4: refresh-app-config instruction is present
-if grep -qF 'refresh-app-config' "$ENTRYPOINT"; then
-  pass "refresh-app-config instruction is present in entrypoint"
+# Test 4: update-my-app-config instruction is present
+if grep -qF 'update-my-app-config' "$ENTRYPOINT"; then
+  pass "update-my-app-config instruction is present in entrypoint"
 else
-  fail "refresh-app-config instruction is missing from entrypoint"
+  fail "update-my-app-config instruction is missing from entrypoint"
 fi
 
 # ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ run_failure_handler() {
     echo "[CONFIG] Output: $config_env_output"
     if echo "$config_env_output" | grep -qi "expired\|unauthorized\|401"; then
       echo "[CONFIG] Action required: Your OSC_ACCESS_TOKEN may have expired."
-      echo "[CONFIG] Use the 'refresh-app-config' MCP tool to issue a fresh token."
+      echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this."
     fi
   }
 }
@@ -110,10 +110,10 @@ else
   fail "'expired' in config output did NOT trigger token expiry warning"
 fi
 
-if echo "$output" | grep -q "refresh-app-config"; then
-  pass "'expired' in config output includes refresh-app-config instruction"
+if echo "$output" | grep -q "update-my-app-config"; then
+  pass "'expired' in config output includes update-my-app-config instruction"
 else
-  fail "'expired' in config output missing refresh-app-config instruction"
+  fail "'expired' in config output missing update-my-app-config instruction"
 fi
 
 # Test 6: "unauthorized" in output triggers the actionable warning
@@ -132,10 +132,10 @@ else
   fail "'401' in config output did NOT trigger token expiry warning"
 fi
 
-if echo "$output" | grep -q "refresh-app-config"; then
-  pass "'401' in config output includes refresh-app-config instruction"
+if echo "$output" | grep -q "update-my-app-config"; then
+  pass "'401' in config output includes update-my-app-config instruction"
 else
-  fail "'401' in config output missing refresh-app-config instruction"
+  fail "'401' in config output missing update-my-app-config instruction"
 fi
 
 # Test 8: Case-insensitive — "EXPIRED" (upper case) must also match
