@@ -457,10 +457,17 @@ if [[ ! -z "$OSC_ACCESS_TOKEN" ]] && [[ ! -z "$CONFIG_SVC" ]]; then
         # Falling back silently would produce a misleading "Authorization token
         # expired" from app-config-svc. Exit with a clear message instead so the
         # pod enters CrashLoopBackOff with actionable output in the logs.
-        echo "[CONFIG] ERROR: Runner refresh token is $REFRESH_CODE."
-        echo "[CONFIG] The app's runner credentials have expired (365-day token lifetime)."
-        echo "[CONFIG] Action required: Rebuild the app from the OSC dashboard"
-        echo "[CONFIG]   (My Apps → select app → Rebuild) to issue a fresh runner token."
+        REFRESH_CAUSE=$(echo "$REFRESH_JSON" | jq -r '.cause // empty' 2>/dev/null)
+        if [ "$REFRESH_CODE" = "refresh_token_revoked" ]; then
+          echo "[CONFIG] ERROR: runner credential refused: it has been revoked."
+        elif [ "$REFRESH_CAUSE" = "expired" ]; then
+          echo "[CONFIG] ERROR: runner credential refused: it has expired."
+        elif [ "$REFRESH_CAUSE" = "invalid" ]; then
+          echo "[CONFIG] ERROR: runner credential refused: it failed verification."
+        else
+          echo "[CONFIG] ERROR: runner credential refused."
+        fi
+        echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this."
         exit 1
         ;;
       refresh_token_invalid)
@@ -550,7 +557,7 @@ if [[ ! -z "$OSC_ACCESS_TOKEN" ]] && [[ ! -z "$CONFIG_SVC" ]]; then
     echo "[CONFIG] Diagnostic output (stdout withheld, may contain secrets): $config_safe_output"
     if echo "$config_env_output $config_err_output" | grep -qi "expired\|unauthorized\|401"; then
       echo "[CONFIG] Action required: Your OSC_ACCESS_TOKEN may have expired."
-      echo "[CONFIG] Use the 'refresh-app-config' MCP tool to issue a fresh token."
+      echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this."
     fi
     echo "[CONFIG] Not starting the application without its configuration."
     kill $LOADING_PID 2>/dev/null
